@@ -178,7 +178,7 @@ jobs:
           git diff --check
           git diff > "$REPORT_DIR/core-changes.patch"
 
-      - name: OpenATV 8.1 Beta Kernel-Rezept vorprüfen
+      - name: OpenATV Kernel-Rezept und Toolchain vorprüfen
         shell: bash
         run: |
           set -eo pipefail
@@ -217,10 +217,17 @@ jobs:
           grep -Fx 'PV="4.1.20"' "$REPORT_DIR/kernel-metadata.txt"
           grep -Fx 'MACHINE="vuzero4k"' "$REPORT_DIR/kernel-metadata.txt"
           grep -Fx 'DISTRO="openatv"' "$REPORT_DIR/kernel-metadata.txt"
-          grep -qE '^DISTRO_VERSION="8\.1([^0-9]|$)' "$REPORT_DIR/kernel-metadata.txt" || {
-            echo "::error::Die aufgelöste Distribution ist nicht OpenATV 8.1. Build abgebrochen."
+          grep -Fx 'TARGET_ARCH="arm"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'GCCVERSION="16.%"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'PR="r13.netfilter1.rginput1"' "$REPORT_DIR/kernel-metadata.txt"
+          # Die öffentliche OE-A-6.0-Versionsdatei bezeichnet den gemeinsamen
+          # Kernel-Build als OpenATV 8.0.1. Nicht mit einem offiziellen 8.1-Image gleichsetzen.
+          if grep -Fxq 'DISTRO_VERSION="8.0.1"' "$REPORT_DIR/kernel-metadata.txt"; then
+            echo "::warning::OE-Alliance meldet OpenATV 8.0.1. Kernel-Kandidat aus dem verifizierten 6.0-Commit; Kompatibilität zum konkreten 8.1-Image vor dem Flashen prüfen."
+          elif ! grep -qE '^DISTRO_VERSION="8\.1([^0-9]|$)' "$REPORT_DIR/kernel-metadata.txt"; then
+            echo "::error::Unerwartete OpenATV-Version. Build abgebrochen."
             exit 1
-          }
+          fi
           echo "Vorprüfung erfolgreich. Stage: $STAGE"
 
       - name: Kernel und WireGuard-Modul kompilieren (nur Build-Modus)
