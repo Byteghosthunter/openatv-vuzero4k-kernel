@@ -77,7 +77,7 @@ jobs:
           git -C "$OE_DIR" rev-parse HEAD | tee "$REPORT_DIR/build-environment-commit.txt"
           git -C "$OE_DIR" submodule status --recursive | tee "$REPORT_DIR/submodules.txt"
 
-      - name: Originalen Kernelquellcode prüfen und Netfilter-Patch anwenden
+      - name: Originalen Kernelquellcode prüfen, Netfilter und ZRAM aktivieren
         shell: bash
         run: |
           set -euo pipefail
@@ -90,6 +90,15 @@ jobs:
           cat > "$REPORT_DIR/netfilter.patch" <<'NETFILTER_PATCH'
           --- a/meta-brands/meta-vuplus/recipes-linux/linux-vuplus-4.1.20/vuzero4k/defconfig
           +++ b/meta-brands/meta-vuplus/recipes-linux/linux-vuplus-4.1.20/vuzero4k/defconfig
+          @@ -557,7 +557,7 @@
+           CONFIG_CMA_AREAS=7
+           # CONFIG_ZPOOL is not set
+           # CONFIG_ZBUD is not set
+          -# CONFIG_ZSMALLOC is not set
+          +CONFIG_ZSMALLOC=y
+           CONFIG_FORCE_MAX_ZONEORDER=11
+           CONFIG_ALIGNMENT_TRAP=y
+           # CONFIG_UACCESS_WITH_MEMCPY is not set
           @@ -763,14 +763,14 @@
            # CONFIG_NETFILTER_NETLINK_ACCT is not set
            # CONFIG_NETFILTER_NETLINK_QUEUE is not set
@@ -146,7 +155,7 @@ jobs:
            # CONFIG_IP_DCCP is not set
            # CONFIG_IP_SCTP is not set
            # CONFIG_RDS is not set
-          @@ -4253,3 +4253,16 @@
+          @@ -4253,3 +4253,17 @@
            CONFIG_OID_REGISTRY=y
            CONFIG_ARCH_HAS_SG_CHAIN=y
            # CONFIG_VIRTUALIZATION is not set
@@ -163,6 +172,7 @@ jobs:
           +CONFIG_IP6_NF_TARGET_REJECT=m
           +CONFIG_IP6_NF_MANGLE=m
           +CONFIG_IP6_NF_RAW=m
+          +CONFIG_ZRAM=m
           NETFILTER_PATCH
           cd "$OE_DIR/meta-oe-alliance"
           patch --dry-run -p1 < "$REPORT_DIR/netfilter.patch"
@@ -173,8 +183,8 @@ jobs:
           wgrecipe=meta-oe/recipes-kernel/wireguard/wireguard-module_1.%.bbappend
           grep -Fx 'MACHINE_KERNEL_PR = "r13"' "$recipe"
           grep -Fx 'PR = "r2"' "$wgrecipe"
-          sed -i 's/^MACHINE_KERNEL_PR = "r13"$/MACHINE_KERNEL_PR = "r13.netfilter1"/' "$recipe"
-          sed -i 's/^PR = "r2"$/PR = "r2.netfilter1"/' "$wgrecipe"
+          sed -i 's/^MACHINE_KERNEL_PR = "r13"$/MACHINE_KERNEL_PR = "r13.netfilter2"/' "$recipe"
+          sed -i 's/^PR = "r2"$/PR = "r2.netfilter2"/' "$wgrecipe"
           git diff --check
           git diff > "$REPORT_DIR/core-changes.patch"
 
@@ -219,7 +229,7 @@ jobs:
           grep -Fx 'DISTRO="openatv"' "$REPORT_DIR/kernel-metadata.txt"
           grep -Fx 'TARGET_ARCH="arm"' "$REPORT_DIR/kernel-metadata.txt"
           grep -Fx 'GCCVERSION="16.%"' "$REPORT_DIR/kernel-metadata.txt"
-          grep -Fx 'PR="r13.netfilter1.rginput1"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'PR="r13.netfilter2.rginput1"' "$REPORT_DIR/kernel-metadata.txt"
           # Die öffentliche OE-A-6.0-Versionsdatei bezeichnet den gemeinsamen
           # Kernel-Build als OpenATV 8.0.1. Nicht mit einem offiziellen 8.1-Image gleichsetzen.
           if grep -Fxq 'DISTRO_VERSION="8.0.1"' "$REPORT_DIR/kernel-metadata.txt"; then
@@ -260,10 +270,12 @@ jobs:
             grep -Fx "CONFIG_${opt}=m" "$OUT_DIR/built-kernel.config"
           done
           grep -Fx 'CONFIG_NF_CONNTRACK_MARK=y' "$OUT_DIR/built-kernel.config"
+          grep -Fx 'CONFIG_ZSMALLOC=y' "$OUT_DIR/built-kernel.config"
+          grep -Fx 'CONFIG_ZRAM=m' "$OUT_DIR/built-kernel.config"
           test -d "$ipkdir"
           for mod in nf-conntrack nf-conntrack-ipv4 nf-conntrack-ipv6 xt-mark xt-connmark xt-comment \
             xt-addrtype ip-tables ip6-tables iptable-raw ip6table-raw iptable-mangle ip6table-mangle \
-            iptable-filter ip6table-filter wireguard; do
+            iptable-filter ip6table-filter wireguard zram; do
             found=$(find "$ipkdir" -type f -name "kernel-module-${mod}-4.1.20-1.9_*.ipk" -print -quit)
             if [[ -z "$found" ]]; then
               echo "::error::Erwartetes Modul-IPK fehlt: $mod"
