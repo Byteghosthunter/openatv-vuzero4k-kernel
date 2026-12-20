@@ -189,8 +189,27 @@ jobs:
           cd "$OE_DIR/builds/openatv/beta/vuzero4k"
           export BB_NO_NETWORK=0
           source ./env.source
-          # Die komplette aufgelöste Umgebung bleibt auf dem Runner.
-          bitbake -e virtual/kernel > "$RUNNER_TEMP/kernel-env.txt" 2> "$REPORT_DIR/bitbake-env-errors.log"
+          # Host-Diagnose: nur lesend; keine Sicherheitsparameter verändern.
+          {
+            python3 --version
+            bitbake --version || true
+            sysctl kernel.apparmor_restrict_unprivileged_userns || true
+            if unshare -Ur true; then echo "User namespaces: OK"; else echo "User namespaces: FAILED"; fi
+          } 2>&1 | tee "$REPORT_DIR/bitbake-host.txt"
+          # BitBake meldet Fehler auch auf stdout. Bei Fehlern beide Kanäle sichern.
+          if bitbake -e virtual/kernel > "$RUNNER_TEMP/kernel-env.txt" 2> "$RUNNER_TEMP/kernel-env-stderr.txt"; then
+            cp "$RUNNER_TEMP/kernel-env-stderr.txt" "$REPORT_DIR/bitbake-env-errors.log"
+          else
+            rc=$?
+            {
+              echo "BitBake exit code: $rc"
+              echo "===== stdout (letzte 160 Zeilen) ====="
+              tail -n 160 "$RUNNER_TEMP/kernel-env.txt"
+              echo "===== stderr ====="
+              cat "$RUNNER_TEMP/kernel-env-stderr.txt"
+            } | tee "$REPORT_DIR/bitbake-env-failure.log"
+            exit "$rc"
+          fi
           grep -E '^(PN|PV|PR|MACHINE|DISTRO|DISTRO_TYPE|DISTRO_VERSION|GCCVERSION|TARGET_ARCH|DEPLOY_DIR_IPK|DEPLOY_DIR_IMAGE|B)=' \
             "$RUNNER_TEMP/kernel-env.txt" | tee "$REPORT_DIR/kernel-metadata.txt"
           grep -Fx 'PN="linux-vuplus"' "$REPORT_DIR/kernel-metadata.txt"
