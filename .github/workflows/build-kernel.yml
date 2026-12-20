@@ -1,0 +1,280 @@
+name: Build OpenATV VU+ Zero 4K kernel (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "preflight = Quellen und Build-Konfiguration prüfen; build = Kernel und WireGuard bauen"
+        required: true
+        type: choice
+        options:
+          - preflight
+          - build
+        default: preflight
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vuzero4k-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      CORE_COMMIT: 8b63580ed33ae5232eaee614708fb709aa0915dd
+      KERNEL_SHA256: 5f5a43e222716962336df55eb98bd96001de2caf7b7dce538e266f5ba6851af6
+      OE_DIR: ${{ github.workspace }}/oe-build
+      REPORT_DIR: ${{ github.workspace }}/reports
+      OUT_DIR: ${{ github.workspace }}/kernel-test-output
+      STAGE: ${{ inputs.stage }}
+
+    steps:
+      - name: Runner prüfen und Build-Abhängigkeiten installieren
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$REPORT_DIR"
+          df -h | tee "$REPORT_DIR/disk-before.txt"
+          if [[ "$STAGE" == build ]]; then
+            # Nur die ungenutzten SDKs auf dem kurzlebigen GitHub-Linux-Runner entfernen.
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl wget file bc bison flex bzip2 unzip xz-utils zstd lz4 \
+            chrpath cpio debianutils diffstat gawk iputils-ping libacl1 libcrypt-dev \
+            libssl-dev libelf-dev libncurses-dev locales python3 python3-git python3-jinja2 \
+            python3-pexpect python3-pip python3-subunit python3-websockets socat texinfo rsync patch
+          sudo locale-gen en_US.UTF-8
+          sudo apt-get clean
+          df -h | tee "$REPORT_DIR/disk-after-setup.txt"
+
+      - name: OE-Alliance-Buildumgebung mit bekanntem Core-Commit finden
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --single-branch --branch 6.0 --depth 200 \
+            https://github.com/oe-alliance/build-enviroment.git "$OE_DIR"
+          # Nicht beliebig den Core-Code mit einer fremden Buildumgebung mischen.
+          match=""
+          while IFS= read -r revision; do
+            core=$(git -C "$OE_DIR" rev-parse "${revision}:meta-oe-alliance" 2>/dev/null || true)
+            if [[ "$core" == "$CORE_COMMIT" ]]; then
+              match="$revision"
+              break
+            fi
+          done < <(git -C "$OE_DIR" rev-list --max-count=200 HEAD)
+          if [[ -z "$match" ]]; then
+            echo "::error::Kein Build-Environment-Commit mit dem verifizierten Core-Commit gefunden. Kein Build gestartet."
+            exit 1
+          fi
+          git -C "$OE_DIR" checkout -B 6.0 "$match"
+          git -C "$OE_DIR" submodule update --init --recursive --depth 1
+          test "$(git -C "$OE_DIR/meta-oe-alliance" rev-parse HEAD)" = "$CORE_COMMIT"
+          git -C "$OE_DIR" rev-parse HEAD | tee "$REPORT_DIR/build-environment-commit.txt"
+          git -C "$OE_DIR" submodule status --recursive | tee "$REPORT_DIR/submodules.txt"
+
+      - name: Originalen Kernelquellcode prüfen und Netfilter-Patch anwenden
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OE_DIR/sources"
+          curl --fail --location --retry 3 --connect-timeout 30 \
+            https://source.mynonpublic.com/vuplus/release/kernel/stblinux-4.1-1.9.tar.bz2 \
+            -o "$OE_DIR/sources/stblinux-4.1-1.9.tar.bz2"
+          echo "$KERNEL_SHA256  $OE_DIR/sources/stblinux-4.1-1.9.tar.bz2" | sha256sum -c - | tee "$REPORT_DIR/kernel-source-sha256.txt"
+
+          cat > "$REPORT_DIR/netfilter.patch" <<'NETFILTER_PATCH'
+          --- a/meta-brands/meta-vuplus/recipes-linux/linux-vuplus-4.1.20/vuzero4k/defconfig
+          +++ b/meta-brands/meta-vuplus/recipes-linux/linux-vuplus-4.1.20/vuzero4k/defconfig
+          @@ -763,14 +763,14 @@
+           # CONFIG_NETFILTER_NETLINK_ACCT is not set
+           # CONFIG_NETFILTER_NETLINK_QUEUE is not set
+           # CONFIG_NETFILTER_NETLINK_LOG is not set
+          -# CONFIG_NF_CONNTRACK is not set
+          +CONFIG_NF_CONNTRACK=m
+           # CONFIG_NF_TABLES is not set
+           CONFIG_NETFILTER_XTABLES=y
+           
+           #
+           # Xtables combined modules
+           #
+          -# CONFIG_NETFILTER_XT_MARK is not set
+          +CONFIG_NETFILTER_XT_MARK=m
+           
+           #
+           # Xtables targets
+          @@ -790,9 +790,9 @@
+           #
+           # Xtables matches
+           #
+          -# CONFIG_NETFILTER_XT_MATCH_ADDRTYPE is not set
+          +CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=m
+           # CONFIG_NETFILTER_XT_MATCH_BPF is not set
+          -# CONFIG_NETFILTER_XT_MATCH_COMMENT is not set
+          +CONFIG_NETFILTER_XT_MATCH_COMMENT=m
+           # CONFIG_NETFILTER_XT_MATCH_CPU is not set
+           # CONFIG_NETFILTER_XT_MATCH_DCCP is not set
+           # CONFIG_NETFILTER_XT_MATCH_DEVGROUP is not set
+          @@ -810,7 +810,7 @@
+           # CONFIG_NETFILTER_XT_MATCH_MARK is not set
+           # CONFIG_NETFILTER_XT_MATCH_MULTIPORT is not set
+           # CONFIG_NETFILTER_XT_MATCH_NFACCT is not set
+          -# CONFIG_NETFILTER_XT_MATCH_OWNER is not set
+          +CONFIG_NETFILTER_XT_MATCH_OWNER=m
+           CONFIG_NETFILTER_XT_MATCH_POLICY=m
+           # CONFIG_NETFILTER_XT_MATCH_PKTTYPE is not set
+           # CONFIG_NETFILTER_XT_MATCH_QUOTA is not set
+          @@ -834,7 +834,7 @@
+           # CONFIG_NF_LOG_ARP is not set
+           # CONFIG_NF_LOG_IPV4 is not set
+           # CONFIG_NF_REJECT_IPV4 is not set
+          -# CONFIG_IP_NF_IPTABLES is not set
+          +CONFIG_IP_NF_IPTABLES=m
+           # CONFIG_IP_NF_ARPTABLES is not set
+           
+           #
+          @@ -843,7 +843,7 @@
+           # CONFIG_NF_DEFRAG_IPV6 is not set
+           # CONFIG_NF_REJECT_IPV6 is not set
+           # CONFIG_NF_LOG_IPV6 is not set
+          -# CONFIG_IP6_NF_IPTABLES is not set
+          +CONFIG_IP6_NF_IPTABLES=m
+           # CONFIG_IP_DCCP is not set
+           # CONFIG_IP_SCTP is not set
+           # CONFIG_RDS is not set
+          @@ -4253,3 +4253,16 @@
+           CONFIG_OID_REGISTRY=y
+           CONFIG_ARCH_HAS_SG_CHAIN=y
+           # CONFIG_VIRTUALIZATION is not set
+          +CONFIG_NF_CONNTRACK_MARK=y
+          +CONFIG_NF_CONNTRACK_IPV4=m
+          +CONFIG_NF_CONNTRACK_IPV6=m
+          +CONFIG_NETFILTER_XT_CONNMARK=m
+          +CONFIG_NETFILTER_XT_MATCH_CONNTRACK=m
+          +CONFIG_IP_NF_FILTER=m
+          +CONFIG_IP_NF_TARGET_REJECT=m
+          +CONFIG_IP_NF_MANGLE=m
+          +CONFIG_IP_NF_RAW=m
+          +CONFIG_IP6_NF_FILTER=m
+          +CONFIG_IP6_NF_TARGET_REJECT=m
+          +CONFIG_IP6_NF_MANGLE=m
+          +CONFIG_IP6_NF_RAW=m
+          NETFILTER_PATCH
+          cd "$OE_DIR/meta-oe-alliance"
+          patch --dry-run -p1 < "$REPORT_DIR/netfilter.patch"
+          patch -p1 < "$REPORT_DIR/netfilter.patch"
+
+          # Lokale IPKs von unveränderten Feed-Paketen unterscheidbar machen.
+          recipe=meta-brands/meta-vuplus/recipes-linux/linux-vuplus_4.1.20.bb
+          wgrecipe=meta-oe/recipes-kernel/wireguard/wireguard-module_1.%.bbappend
+          grep -Fx 'MACHINE_KERNEL_PR = "r13"' "$recipe"
+          grep -Fx 'PR = "r2"' "$wgrecipe"
+          sed -i 's/^MACHINE_KERNEL_PR = "r13"$/MACHINE_KERNEL_PR = "r13.netfilter1"/' "$recipe"
+          sed -i 's/^PR = "r2"$/PR = "r2.netfilter1"/' "$wgrecipe"
+          git diff --check
+          git diff > "$REPORT_DIR/core-changes.patch"
+
+      - name: OpenATV 8.1 Beta Kernel-Rezept vorprüfen
+        shell: bash
+        run: |
+          set -eo pipefail
+          export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+          cd "$OE_DIR"
+          make MACHINE=vuzero4k DISTRO=openatv DISTRO_TYPE=beta \
+            BB_NUMBER_THREADS=4 PARALLEL_MAKE='-j 4' init 2>&1 | tee "$REPORT_DIR/init.log"
+          cd "$OE_DIR/builds/openatv/beta/vuzero4k"
+          export BB_NO_NETWORK=0
+          source ./env.source
+          # Die komplette aufgelöste Umgebung bleibt auf dem Runner.
+          bitbake -e virtual/kernel > "$RUNNER_TEMP/kernel-env.txt" 2> "$REPORT_DIR/bitbake-env-errors.log"
+          grep -E '^(PN|PV|PR|MACHINE|DISTRO|DISTRO_TYPE|DISTRO_VERSION|GCCVERSION|TARGET_ARCH|DEPLOY_DIR_IPK|DEPLOY_DIR_IMAGE|B)=' \
+            "$RUNNER_TEMP/kernel-env.txt" | tee "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'PN="linux-vuplus"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'PV="4.1.20"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'MACHINE="vuzero4k"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -Fx 'DISTRO="openatv"' "$REPORT_DIR/kernel-metadata.txt"
+          grep -qE '^DISTRO_VERSION="8\.1([^0-9]|$)' "$REPORT_DIR/kernel-metadata.txt" || {
+            echo "::error::Die aufgelöste Distribution ist nicht OpenATV 8.1. Build abgebrochen."
+            exit 1
+          }
+          echo "Vorprüfung erfolgreich. Stage: $STAGE"
+
+      - name: Kernel und WireGuard-Modul kompilieren (nur Build-Modus)
+        if: inputs.stage == 'build'
+        shell: bash
+        run: |
+          set -eo pipefail
+          export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+          cd "$OE_DIR/builds/openatv/beta/vuzero4k"
+          export BB_NO_NETWORK=0
+          source ./env.source
+          bitbake virtual/kernel wireguard-module 2>&1 | tee "$REPORT_DIR/build.log"
+
+      - name: Gebaute Konfiguration prüfen und Testdateien sammeln
+        if: inputs.stage == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR/ipk"
+          metadata="$REPORT_DIR/kernel-metadata.txt"
+          builddir=$(sed -n 's/^B="\(.*\)"$/\1/p' "$metadata")
+          ipkdir=$(sed -n 's/^DEPLOY_DIR_IPK="\(.*\)"$/\1/p' "$metadata")
+          imagedir=$(sed -n 's/^DEPLOY_DIR_IMAGE="\(.*\)"$/\1/p' "$metadata")
+          test -n "$builddir" && test -f "$builddir/.config"
+          cp "$builddir/.config" "$OUT_DIR/built-kernel.config"
+          for opt in NF_CONNTRACK NF_CONNTRACK_IPV4 NF_CONNTRACK_IPV6 NETFILTER_XT_MARK \
+            NETFILTER_XT_CONNMARK NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_ADDRTYPE \
+            IP_NF_IPTABLES IP_NF_RAW IP_NF_MANGLE IP_NF_FILTER IP6_NF_IPTABLES \
+            IP6_NF_RAW IP6_NF_MANGLE IP6_NF_FILTER; do
+            grep -Fx "CONFIG_${opt}=m" "$OUT_DIR/built-kernel.config"
+          done
+          grep -Fx 'CONFIG_NF_CONNTRACK_MARK=y' "$OUT_DIR/built-kernel.config"
+          test -d "$ipkdir"
+          for mod in nf-conntrack nf-conntrack-ipv4 nf-conntrack-ipv6 xt-mark xt-connmark xt-comment \
+            xt-addrtype ip-tables ip6-tables iptable-raw ip6table-raw iptable-mangle ip6table-mangle \
+            iptable-filter ip6table-filter wireguard; do
+            found=$(find "$ipkdir" -type f -name "kernel-module-${mod}-4.1.20-1.9_*.ipk" -print -quit)
+            if [[ -z "$found" ]]; then
+              echo "::error::Erwartetes Modul-IPK fehlt: $mod"
+              exit 1
+            fi
+            printf '%s\n' "$found"
+          done
+          # Die vollständige zusammengehörende IPK-Gruppe erhalten, keine isolierten Fremdmodule.
+          while IFS= read -r -d '' pkg; do
+            relative=${pkg#"$ipkdir/"}
+            mkdir -p "$OUT_DIR/ipk/$(dirname "$relative")"
+            cp "$pkg" "$OUT_DIR/ipk/$relative"
+          done < <(find "$ipkdir" -type f \
+            \( -name 'kernel-*.ipk' -o -name 'kernel_*.ipk' -o -name 'wireguard-module*.ipk' \) -print0)
+          test -n "$imagedir" && test -f "$imagedir/zImage"
+          cp -L "$imagedir/zImage" "$OUT_DIR/zImage"
+          printf '%s\n' \
+            'EXPERIMENTELL: Nur für VU+ Zero 4K. Nicht automatisch oder einzeln installieren.' \
+            'Kernel und Module wurden zusammen gebaut; proprietäre Treiber und Bootfähigkeit sind noch nicht getestet.' \
+            'Vor einem Flash-Versuch erst gemeinsam Ausgaben prüfen und vollständiges Backup erstellen.' \
+            > "$OUT_DIR/DO-NOT-INSTALL.txt"
+          (cd "$OUT_DIR"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          df -h | tee "$REPORT_DIR/disk-after-build.txt"
+
+      - name: Diagnose-Dateien bereitstellen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vuzero4k-build-diagnostics
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Experimentelle Kernel-Dateien bereitstellen
+        if: success() && inputs.stage == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vuzero4k-kernel-EXPERIMENTAL-NOT-FOR-FLASH
+          path: kernel-test-output/
+          if-no-files-found: error
+          retention-days: 7
