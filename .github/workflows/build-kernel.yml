@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   kernel:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 350
     env:
       CORE_COMMIT: 8b63580ed33ae5232eaee614708fb709aa0915dd
@@ -44,7 +44,7 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git curl wget file bc bison flex bzip2 unzip xz-utils zstd lz4 \
+            build-essential git subversion curl wget file bc bison flex bzip2 unzip xz-utils zstd lz4 \
             chrpath cpio debianutils diffstat gawk iputils-ping libacl1 libcrypt-dev \
             libssl-dev libelf-dev libncurses-dev locales python3 python3-git python3-jinja2 \
             python3-pexpect python3-pip python3-subunit python3-websockets socat texinfo rsync patch
@@ -194,6 +194,7 @@ jobs:
             python3 --version
             bitbake --version || true
             sysctl kernel.apparmor_restrict_unprivileged_userns || true
+            svn --version --quiet
             if unshare -Ur true; then echo "User namespaces: OK"; else echo "User namespaces: FAILED"; fi
           } 2>&1 | tee "$REPORT_DIR/bitbake-host.txt"
           # BitBake meldet Fehler auch auf stdout. Bei Fehlern beide Kanäle sichern.
